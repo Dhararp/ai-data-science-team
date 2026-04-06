@@ -23,11 +23,18 @@ import streamlit.components.v1 as components
 from langchain_core.messages import BaseMessage, HumanMessage, AIMessage
 from langchain_community.chat_message_histories import StreamlitChatMessageHistory
 from langchain_openai import ChatOpenAI
+from ai_data_science_team.templates.agent_templates import _validate_exec_code
 
 try:
     from langchain_ollama import ChatOllama  # type: ignore
-except Exception:  # pragma: no cover - optional dependency
+except Exception:
     ChatOllama = None
+
+try:
+    from langchain_groq import ChatGroq  # type: ignore
+except Exception:
+    ChatGroq = None
+
 from langgraph.checkpoint.memory import MemorySaver
 
 from ai_data_science_team.agents.data_loader_tools_agent import DataLoaderToolsAgent
@@ -1380,6 +1387,7 @@ def _pipeline_studio_load_project(*, project_dir: str, rehydrate: bool = True) -
                 exec_env["np"] = np
             except Exception:
                 pass
+            _validate_exec_code(code)
             exec(code, exec_env, exec_env)
             fn = None
             for candidate in [fn_name_hint, inferred]:
@@ -1420,6 +1428,7 @@ def _pipeline_studio_load_project(*, project_dir: str, rehydrate: bool = True) -
             exec_env: dict[str, object] = {"pd": pd}
             for idx, df in enumerate(parents):
                 exec_env[f"df_{idx}"] = df
+            _validate_exec_code(code)
             exec(code, exec_env, exec_env)
             df_out = exec_env.get("df")
             if isinstance(df_out, pd.DataFrame):
@@ -4436,10 +4445,10 @@ with st.sidebar:
     st.header("LLM")
     llm_provider = st.selectbox(
         "Provider",
-        ["OpenAI", "Ollama"],
+        ["OpenAI", "Groq", "Ollama"],
         index=0,
         key="llm_provider",
-        help="Choose OpenAI (cloud) or Ollama (local).",
+        help="Choose OpenAI, Groq (Free), or Ollama (Local).",
     )
 
     ollama_base_url = None
@@ -4477,10 +4486,31 @@ with st.sidebar:
                 "gpt-4o",
                 "gpt-5-mini",
                 "gpt-5.1",
-                # "gpt-5.1-codex-mini",
                 "gpt-5.2",
             ],
             key="openai_model_choice",
+        )
+    elif llm_provider == "Groq":
+        groq_key_input = st.text_input(
+            "Groq API key",
+            type="password",
+            value=st.session_state.get("GROQ_API_KEY") or "",
+            key="groq_api_key_input",
+            help="Required when using Groq models.",
+        )
+        groq_key = (groq_key_input or "").strip()
+        st.session_state["GROQ_API_KEY"] = groq_key
+        
+        if not groq_key:
+            st.info("Please enter your Groq API key to proceed.")
+            st.stop()
+        else:
+            st.success("Groq API Key detected.")
+            
+        model_choice = st.selectbox(
+            "Model",
+            ["llama-3.3-70b-versatile", "llama-3.1-70b-versatile", "mixtral-8x7b-32768", "gemma2-9b-it"],
+            key="groq_model_choice"
         )
     else:
         if ChatOllama is None:
@@ -4904,7 +4934,11 @@ def build_team(
     debug_mode: bool = False,
 ):
     llm_provider = (llm_provider or "OpenAI").strip()
-    if llm_provider.lower() == "ollama":
+    if llm_provider.lower() == "groq":
+        if ChatGroq is None:
+            raise RuntimeError("Groq provider selected but `langchain-groq` is not installed.")
+        llm = ChatGroq(model=model_name, api_key=openai_api_key if llm_provider.lower() != "groq" else st.session_state.get("GROQ_API_KEY"))
+    elif llm_provider.lower() == "ollama":
         if ChatOllama is None:
             raise RuntimeError(
                 "Ollama provider selected but `langchain-ollama` is not installed."
@@ -5002,6 +5036,14 @@ if "details" not in st.session_state:
     st.session_state.details = []
 if "team_state" not in st.session_state:
     st.session_state.team_state = {}
+if "OPENAI_API_KEY" not in st.session_state:
+    st.session_state["OPENAI_API_KEY"] = ""
+if "GROQ_API_KEY" not in st.session_state:
+    st.session_state["GROQ_API_KEY"] = ""
+if "ollama_model" not in st.session_state:
+    st.session_state["ollama_model"] = "llama3.1:8b"
+if "llm_provider" not in st.session_state:
+    st.session_state["llm_provider"] = "OpenAI"
 if "checkpointer" not in st.session_state:
     st.session_state.checkpointer = get_checkpointer() if add_memory else None
 if add_memory and st.session_state.checkpointer is None:

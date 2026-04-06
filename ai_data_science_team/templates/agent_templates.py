@@ -6,6 +6,7 @@ from langgraph.graph.state import CompiledStateGraph
 from langchain_core.runnables import RunnableConfig
 from langgraph.pregel.types import StreamMode
 
+import ast as _ast
 import pandas as pd
 import sqlalchemy as sql
 import json
@@ -20,7 +21,35 @@ from ai_data_science_team.utils.regex import (
 )
 
 from IPython.display import Image, display
-import pandas as pd
+
+# Modules that generated code is not allowed to import (security enforcement)
+_EXEC_BLOCKED_MODULES = {
+    "os", "sys", "subprocess", "socket", "http", "urllib",
+    "requests", "shutil", "ssl", "ftplib", "telnetlib",
+    "webbrowser", "pexpect", "psutil", "paramiko", "ctypes",
+    "importlib", "gc", "pickle", "struct", "tempfile",
+}
+
+
+def _validate_exec_code(code_text: str) -> None:
+    """
+    Parses generated code with AST and raises ImportError if any
+    blocked module is imported. Call this before exec().
+    """
+    try:
+        tree = _ast.parse(code_text)
+    except SyntaxError:
+        return  # Let exec() surface the syntax error naturally
+    for node in _ast.walk(tree):
+        if isinstance(node, _ast.Import):
+            for alias in node.names:
+                base = (alias.name or "").split(".")[0]
+                if base in _EXEC_BLOCKED_MODULES:
+                    raise ImportError(f"Generated code attempts to import blocked module: '{base}'")
+        elif isinstance(node, _ast.ImportFrom):
+            base = (node.module or "").split(".")[0]
+            if base in _EXEC_BLOCKED_MODULES:
+                raise ImportError(f"Generated code attempts to import blocked module: '{base}'")
 
 
 class BaseAgent(CompiledStateGraph):
@@ -165,18 +194,13 @@ class BaseAgent(CompiledStateGraph):
             **kwarg: Arguments to pass to self._compiled_graph.stream()
 
         Returns:
-            Any: The agent's response.
+            Any: The agent's response (a generator — consume with a for loop).
         """
-        self.response = self._compiled_graph.stream(
+        # NOTE: stream() returns a generator; do NOT call .get() on it.
+        # Post-processing (dedup) is the caller's responsibility per chunk.
+        return self._compiled_graph.stream(
             input=input, config=config, stream_mode=stream_mode, **kwargs
         )
-
-        if self.response.get("messages"):
-            self.response["messages"] = remove_consecutive_duplicates(
-                self.response["messages"]
-            )
-
-        return self.response
 
     async def astream(
         self,
@@ -200,18 +224,13 @@ class BaseAgent(CompiledStateGraph):
             **kwarg: Arguments to pass to self._compiled_graph.astream()
 
         Returns:
-            Any: The agent's response.
+            Any: The agent's response (an async generator — consume with async for).
         """
-        self.response = await self._compiled_graph.astream(
+        # NOTE: astream() returns an async generator; do NOT call .get() on it.
+        # Post-processing (dedup) is the caller's responsibility per chunk.
+        return self._compiled_graph.astream(
             input=input, config=config, stream_mode=stream_mode, **kwargs
         )
-
-        if self.response.get("messages"):
-            self.response["messages"] = remove_consecutive_duplicates(
-                self.response["messages"]
-            )
-
-        return self.response
 
     def get_state_keys(self):
         """
@@ -582,12 +601,13 @@ def node_func_execute_agent_code_on_data(
     except Exception as e:
         return {result_key: None, error_key: f"{error_message_prefix}{str(e)}"}
 
-    # Execute the code snippet to define the agent function
+    # Safety: validate generated code for blocked imports before exec()
     local_vars = {}
     global_vars = {}
     agent_function = None
     exec_error = None
     try:
+        _validate_exec_code(agent_code)
         exec(agent_code, global_vars, local_vars)
         # Retrieve the agent function from the executed code
         agent_function = local_vars.get(agent_function_name, None)
@@ -679,9 +699,13 @@ def node_func_execute_agent_from_sql_connection(
     if connection is None:
         raise ValueError(f"Connection object not found.")
 
-    # Execute the code snippet to define the agent function
+    # Safety: validate generated code for blocked imports before exec()
     local_vars = {}
     global_vars = {}
+    try:
+        _validate_exec_code(agent_code)
+    except ImportError as import_err:
+        return {result_key: None, error_key: f"{error_message_prefix}{import_err}"}
     exec(agent_code, global_vars, local_vars)
 
     # Retrieve the agent function from the executed code

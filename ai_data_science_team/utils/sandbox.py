@@ -68,6 +68,16 @@ def _build_runner_script() -> str:
             "psutil",
             "paramiko",
             "ctypes",
+            # Additional escape vectors
+            "importlib",
+            "gc",
+            "pickle",
+            "struct",
+            "tempfile",
+            "io",
+            "builtins",
+            "code",
+            "ast",
         }
 
         def _reject_blocked_imports(code_text: str):

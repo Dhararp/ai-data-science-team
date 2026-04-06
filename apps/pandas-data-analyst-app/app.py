@@ -7,8 +7,6 @@
 # Imports
 # !pip install git+https://github.com/business-science/ai-data-science-team.git --upgrade
 
-from openai import OpenAI
-
 import streamlit as st
 import pandas as pd
 import plotly.io as pio
@@ -57,39 +55,84 @@ with st.expander("Example Questions", expanded=False):
     )
 
 # ---------------------------
-# OpenAI API Key Entry and Test
+# LLM PROVIDER SELECTION (OpenAI / Groq / Ollama)
 # ---------------------------
 
-st.sidebar.header("Enter your OpenAI API Key")
+# Initialize session state defaults
+if "OPENAI_API_KEY" not in st.session_state:
+    st.session_state["OPENAI_API_KEY"] = ""
+if "API_KEY_VALID" not in st.session_state:
+    st.session_state["API_KEY_VALID"] = False
 
-st.session_state["OPENAI_API_KEY"] = st.sidebar.text_input(
-    "API Key",
-    type="password",
-    help="Your OpenAI API key is required for the app to function.",
+# --- Provider selector ---
+st.sidebar.header("🧠 AI Model Provider", divider=True)
+provider = st.sidebar.selectbox(
+    "Choose AI Provider",
+    ["OpenAI (paid)", "Groq (free tier)", "Ollama (free, local)"],
+    index=0,
+    help="Select your AI provider. Groq and Ollama are free alternatives to OpenAI."
 )
 
-# Test OpenAI API Key
-if st.session_state["OPENAI_API_KEY"]:
-    # Set the API key for OpenAI
-    client = OpenAI(api_key=st.session_state["OPENAI_API_KEY"])
+if provider == "OpenAI (paid)":
+    OPENAI_MODELS = ["gpt-4o-mini", "gpt-4o"]
+    st.sidebar.header("OpenAI API Key")
+    _current_key = st.sidebar.text_input("API Key", type="password",
+        help="Your OpenAI API key (starts with sk-...)")
+    if _current_key != st.session_state.get("OPENAI_API_KEY", ""):
+        st.session_state["OPENAI_API_KEY"] = _current_key
+        st.session_state["API_KEY_VALID"] = False
+    
+    if st.session_state["OPENAI_API_KEY"]:
+        if not st.session_state.get("API_KEY_VALID", False):
+            try:
+                from openai import OpenAI as _OAI
+                _OAI(api_key=st.session_state["OPENAI_API_KEY"]).models.list()
+                st.session_state["API_KEY_VALID"] = True
+                st.success("✅ OpenAI API Key is valid!")
+            except Exception as e:
+                st.session_state["API_KEY_VALID"] = False
+                st.error(f"Invalid API Key: {e}")
+        else:
+            st.success("✅ OpenAI API Key is valid!")
+    else:
+        st.info("🔑 Please enter your OpenAI API Key to proceed.")
+        st.stop()
+    model_option = st.sidebar.selectbox("Model", OPENAI_MODELS, index=0)
+    llm = ChatOpenAI(model=model_option, api_key=st.session_state["OPENAI_API_KEY"])
 
-    # Test the API key (optional)
+elif provider == "Groq (free tier)":
+    GROQ_MODELS = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "mixtral-8x7b-32768", "gemma2-9b-it"]
+    st.sidebar.header("Groq API Key (Free)")
+    groq_key = st.sidebar.text_input("Groq API Key", type="password",
+        help="Your free Groq API key (starts with gsk_...)")
+    if not groq_key:
+        st.info("🔑 Please enter your free Groq API Key to proceed.")
+        st.stop()
+    model_option = st.sidebar.selectbox("Model", GROQ_MODELS, index=0)
     try:
-        # Example: Fetch models to validate the key
-        models = client.models.list()
-        st.success("API Key is valid!")
+        from langchain_openai import ChatOpenAI
+        llm = ChatOpenAI(
+            model=model_option,
+            api_key=groq_key,
+            base_url="https://api.groq.com/openai/v1",
+        )
+        st.success("✅ Groq is ready!")
     except Exception as e:
-        st.error(f"Invalid API Key: {e}")
-else:
-    st.info("Please enter your OpenAI API Key to proceed.")
-    st.stop()
+        st.error(f"Could not connect to Groq: {e}")
+        st.stop()
 
-
-# * OpenAI Model Selection
-
-model_option = st.sidebar.selectbox("Choose OpenAI model", MODEL_LIST, index=0)
-
-llm = ChatOpenAI(model=model_option, api_key=st.session_state["OPENAI_API_KEY"])
+else:  # Ollama
+    OLLAMA_MODELS = ["llama3.2", "llama3.1", "mistral", "gemma2"]
+    st.sidebar.header("🦙 Ollama (Local)")
+    ollama_url = st.sidebar.text_input("Ollama URL", value="http://localhost:11434")
+    model_option = st.sidebar.selectbox("Model", OLLAMA_MODELS, index=0)
+    try:
+        from langchain_ollama import ChatOllama
+        llm = ChatOllama(model=model_option, base_url=ollama_url)
+        st.success(f"✅ Ollama ready! ({model_option})")
+    except Exception as e:
+        st.error(f"Could not connect to Ollama: {e}")
+        st.stop()
 
 
 # ---------------------------
@@ -135,16 +178,22 @@ def display_chat_history():
     for msg in msgs.messages:
         with st.chat_message(msg.type):
             if "PLOT_INDEX:" in msg.content:
-                plot_index = int(msg.content.split("PLOT_INDEX:")[1])
-                st.plotly_chart(
-                    st.session_state.plots[plot_index], key=f"history_plot_{plot_index}"
-                )
+                try:
+                    plot_index = int(msg.content.split("PLOT_INDEX:")[1])
+                    st.plotly_chart(
+                        st.session_state.plots[plot_index], key=f"history_plot_{plot_index}"
+                    )
+                except (IndexError, ValueError):
+                    st.warning("Chart data is no longer available (session was reset).")
             elif "DATAFRAME_INDEX:" in msg.content:
-                df_index = int(msg.content.split("DATAFRAME_INDEX:")[1])
-                st.dataframe(
-                    st.session_state.dataframes[df_index],
-                    key=f"history_dataframe_{df_index}",
-                )
+                try:
+                    df_index = int(msg.content.split("DATAFRAME_INDEX:")[1])
+                    st.dataframe(
+                        st.session_state.dataframes[df_index],
+                        key=f"history_dataframe_{df_index}",
+                    )
+                except (IndexError, ValueError):
+                    st.warning("Table data is no longer available (session was reset).")
             else:
                 st.write(msg.content)
 
@@ -178,7 +227,7 @@ pandas_data_analyst = PandasDataAnalyst(
 # ---------------------------
 
 if question := st.chat_input("Enter your question here:", key="query_input"):
-    if not st.session_state["OPENAI_API_KEY"]:
+    if provider == "OpenAI (paid)" and not st.session_state.get("OPENAI_API_KEY"):
         st.error("Please enter your OpenAI API Key to proceed.")
         st.stop()
 
@@ -189,9 +238,17 @@ if question := st.chat_input("Enter your question here:", key="query_input"):
         try:
             pandas_data_analyst.invoke_agent(
                 user_instructions=question,
-                data_raw=df,
+                data_raw=df if "df" in dir() else None,
             )
             result = pandas_data_analyst.get_response()
+        except NameError:
+            st.chat_message("ai").write(
+                "No data is loaded. Please upload a file before asking a question."
+            )
+            msgs.add_ai_message(
+                "No data is loaded. Please upload a file before asking a question."
+            )
+            st.stop()
         except Exception as e:
             st.chat_message("ai").write(
                 "An error occurred while processing your query. Please try again."

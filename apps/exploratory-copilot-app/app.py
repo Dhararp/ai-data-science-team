@@ -7,7 +7,6 @@
 # Imports
 # !pip install git+https://github.com/business-science/ai-data-science-team.git --upgrade
 
-from openai import OpenAI
 import streamlit as st
 import streamlit.components.v1 as components
 import pandas as pd
@@ -47,12 +46,15 @@ def render_report_iframe(
     else:
         iframe_src = f'src="{report_src}"'
 
+    # Sanitize title to prevent XSS injection via the <title> tag
+    safe_title = html.escape(title)
+
     html_code = f"""
     <!DOCTYPE html>
     <html>
     <head>
         <meta charset="utf-8">
-        <title>{title}</title>
+        <title>{safe_title}</title>
         <style>
             body, html {{
                 margin: 0;
@@ -114,93 +116,104 @@ def render_report_iframe(
 
 
 # =============================================================================
-# STREAMLIT APP SETUP (including data upload, API key, etc.)
+# SIDEBAR: LLM PROVIDER SELECTION (OpenAI / Groq / Ollama)
 # =============================================================================
 
-MODEL_LIST = ["gpt-4o-mini", "gpt-4o"]
-TITLE = "Your Exploratory Data Analysis (EDA) Copilot"
-st.set_page_config(page_title=TITLE, page_icon="📊")
-st.title("📊 " + TITLE)
-
-st.markdown("""
-Welcome to the EDA Copilot. This AI agent is designed to help you find and load data 
-and return exploratory analysis reports that can be used to understand the data 
-prior to other analysis (e.g. modeling, feature engineering, etc).
-""")
-
-with st.expander("Example Questions", expanded=False):
-    st.write(
-        """
-        - What tools do you have access to? Return a table.
-        - Give me information on the correlation funnel tool.
-        - Explain the dataset.
-        - What do the first 5 rows contain?
-        - Describe the dataset.
-        - Analyze missing data in the dataset.
-        - Generate a correlation funnel. Use the Churn feature as the target.
-        - Generate a Sweetviz report for the dataset. Use the Churn feature as the target.
-        - Generate a Dtale report for the dataset.
-        """
-    )
-
-# Sidebar for file upload / demo data
-st.sidebar.header("EDA Copilot: Data Upload/Selection", divider=True)
-st.sidebar.header("Upload Data (CSV or Excel)")
-use_demo_data = st.sidebar.checkbox("Use demo data", value=False)
-
+# Initialize session state defaults
 if "DATA_RAW" not in st.session_state:
     st.session_state["DATA_RAW"] = None
+if "OPENAI_API_KEY" not in st.session_state:
+    st.session_state["OPENAI_API_KEY"] = ""
+if "API_KEY_VALID" not in st.session_state:
+    st.session_state["API_KEY_VALID"] = False
 
-if use_demo_data:
-    demo_file_path = Path("data/churn_data.csv")
-    if demo_file_path.exists():
-        df = pd.read_csv(demo_file_path)
-        file_name = "churn_data"
-        st.session_state["DATA_RAW"] = df.copy()
-        st.write(f"## Preview of {file_name} data:")
-        st.dataframe(st.session_state["DATA_RAW"])
-    else:
-        st.error(
-            f"Demo data file not found at {demo_file_path}. Please ensure it exists."
-        )
-else:
-    uploaded_file = st.sidebar.file_uploader(
-        "Upload CSV or Excel file", type=["csv", "xlsx"]
-    )
-    if uploaded_file:
-        if uploaded_file.name.endswith(".csv"):
-            df = pd.read_csv(uploaded_file)
-        elif uploaded_file.name.endswith(".xlsx"):
-            df = pd.read_excel(uploaded_file)
-        st.session_state["DATA_RAW"] = df.copy()
-        file_name = Path(uploaded_file.name).stem
-        st.write(f"## Preview of {file_name} data:")
-        st.dataframe(st.session_state["DATA_RAW"])
-    else:
-        st.info("Please upload a CSV or Excel file or Use Demo Data to proceed.")
-
-# Sidebar: OpenAI API Key and Model Selection
-st.sidebar.header("Enter your OpenAI API Key")
-st.session_state["OPENAI_API_KEY"] = st.sidebar.text_input(
-    "API Key",
-    type="password",
-    help="Your OpenAI API key is required for the app to function.",
+# --- Provider selector ---
+st.sidebar.header("🧠 AI Model Provider", divider=True)
+provider = st.sidebar.selectbox(
+    "Choose AI Provider",
+    ["OpenAI (paid)", "Groq (free tier)", "Ollama (free, local)"],
+    index=0,
+    help="Select your AI provider. Groq and Ollama are free alternatives to OpenAI."
 )
 
-if st.session_state["OPENAI_API_KEY"]:
-    client = OpenAI(api_key=st.session_state["OPENAI_API_KEY"])
-    try:
-        models = client.models.list()
-        st.success("API Key is valid!")
-    except Exception as e:
-        st.error(f"Invalid API Key: {e}")
-else:
-    st.info("Please enter your OpenAI API Key to proceed.")
-    st.stop()
+if provider == "OpenAI (paid)":
+    OPENAI_MODELS = ["gpt-4o-mini", "gpt-4o"]
+    st.sidebar.header("OpenAI API Key")
+    st.sidebar.markdown("""
+    Don't have a key? [Get one here →](https://platform.openai.com/api-keys)
+    """)
+    _current_key = st.sidebar.text_input("API Key", type="password",
+        help="Your OpenAI API key (starts with sk-...)")
+    if _current_key != st.session_state.get("OPENAI_API_KEY", ""):
+        st.session_state["OPENAI_API_KEY"] = _current_key
+        st.session_state["API_KEY_VALID"] = False
+    if st.session_state["OPENAI_API_KEY"]:
+        if not st.session_state.get("API_KEY_VALID", False):
+            try:
+                from openai import OpenAI as _OAI
+                _OAI(api_key=st.session_state["OPENAI_API_KEY"]).models.list()
+                st.session_state["API_KEY_VALID"] = True
+                st.success("✅ OpenAI API Key is valid!")
+            except Exception as e:
+                st.session_state["API_KEY_VALID"] = False
+                st.error(f"Invalid API Key: {e}")
+        else:
+            st.success("✅ OpenAI API Key is valid!")
+    else:
+        st.info("🔑 Please enter your OpenAI API Key to proceed.")
+        st.stop()
+    model_option = st.sidebar.selectbox("Model", OPENAI_MODELS, index=0)
+    llm = ChatOpenAI(model=model_option, api_key=st.session_state["OPENAI_API_KEY"])
 
-model_option = st.sidebar.selectbox("Choose OpenAI model", MODEL_LIST, index=0)
-OPENAI_LLM = ChatOpenAI(model=model_option, api_key=st.session_state["OPENAI_API_KEY"])
-llm = OPENAI_LLM
+elif provider == "Groq (free tier)":
+    GROQ_MODELS = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "mixtral-8x7b-32768", "gemma2-9b-it"]
+    st.sidebar.header("Groq API Key (Free)")
+    st.sidebar.markdown("""
+    Groq is **FREE** with a generous daily limit.
+    1. Go to [console.groq.com](https://console.groq.com)
+    2. Sign up (free)
+    3. Create an API key
+    4. Paste it below
+    """)
+    groq_key = st.sidebar.text_input("Groq API Key", type="password",
+        help="Your free Groq API key (starts with gsk_...)")
+    if not groq_key:
+        st.info("🔑 Please enter your free Groq API Key to proceed. Sign up at [console.groq.com](https://console.groq.com)")
+        st.stop()
+    model_option = st.sidebar.selectbox("Model", GROQ_MODELS, index=0)
+    try:
+        from langchain_openai import ChatOpenAI
+        llm = ChatOpenAI(
+            model=model_option,
+            api_key=groq_key,
+            base_url="https://api.groq.com/openai/v1",
+        )
+        st.success("✅ Groq is ready! (Free tier)")
+    except Exception as e:
+        st.error(f"Could not connect to Groq: {e}")
+        st.stop()
+
+else:  # Ollama — 100% free, runs locally
+    OLLAMA_MODELS = ["llama3.2", "llama3.1", "mistral", "gemma2", "qwen2.5", "phi3"]
+    st.sidebar.header("🦙 Ollama (100% Free, Local)")
+    st.sidebar.markdown("""
+    Ollama runs AI models **on your own computer** for free.
+    1. Install: [ollama.com/download](https://ollama.com/download)
+    2. Run in terminal: `ollama pull llama3.2`
+    3. Select the model below and start chatting!
+    """)
+    ollama_url = st.sidebar.text_input("Ollama URL", value="http://localhost:11434",
+        help="URL where Ollama is running. Default is http://localhost:11434")
+    model_option = st.sidebar.selectbox("Model", OLLAMA_MODELS, index=0,
+        help="Make sure you have pulled this model first: ollama pull model-name")
+    try:
+        from langchain_ollama import ChatOllama
+        llm = ChatOllama(model=model_option, base_url=ollama_url)
+        st.success(f"✅ Ollama ready! Using model: {model_option}")
+    except Exception as e:
+        st.error(f"Could not connect to Ollama: {e}. Make sure Ollama is running.")
+        st.stop()
+
 
 # =============================================================================
 # CHAT MESSAGE HISTORY AND ARTIFACT STORAGE
@@ -236,12 +249,23 @@ def display_chat_history():
                             st.plotly_chart(artifact["data"])
                         elif artifact["render_type"] == "sweetviz":
                             report_file = artifact["data"].get("report_file")
-                            try:
-                                with open(report_file, "r", encoding="utf-8") as f:
-                                    report_html = f.read()
-                            except Exception as e:
-                                st.error(f"Could not open report file: {e}")
-                                report_html = "<h1>Report not found</h1>"
+                            report_html = artifact["data"].get("report_html")
+                            if not report_html:
+                                try:
+                                    if report_file:
+                                        file_path = Path(report_file).resolve()
+                                        safe_dir = Path.cwd().resolve()
+                                        if not str(file_path).startswith(str(safe_dir)):
+                                            raise Exception("Path boundary violation.")
+                                        if file_path.suffix.lower() != ".html":
+                                            raise Exception("Invalid file extension.")
+                                        with open(file_path, "r", encoding="utf-8") as f:
+                                            report_html = f.read()
+                                    else:
+                                        raise Exception("No report file provided.")
+                                except Exception as e:
+                                    st.error(f"Could not open report: {e}")
+                                    report_html = "<h1>Report not found</h1>"
 
                             render_report_iframe(
                                 report_html,
@@ -250,13 +274,16 @@ def display_chat_history():
                                 title="Sweetviz Report",
                             )
                         elif artifact["render_type"] == "dtale":
-                            dtale_url = artifact["data"]["dtale_url"]
-                            render_report_iframe(
-                                dtale_url,
-                                src_type="url",
-                                height=620,
-                                title="Dtale Report",
-                            )
+                            dtale_url = artifact["data"].get("dtale_url", "")
+                            if str(dtale_url).startswith("http://") or str(dtale_url).startswith("https://"):
+                                render_report_iframe(
+                                    dtale_url,
+                                    src_type="url",
+                                    height=620,
+                                    title="Dtale Report",
+                                )
+                            else:
+                                st.error("Invalid Dtale URL returned.")
 
                         else:
                             st.write("Artifact of unknown type.")
@@ -375,6 +402,18 @@ def process_exploratory(question: str, llm, data: pd.DataFrame) -> dict:
 
     return result
 
+
+# =============================================================================
+# MAIN INTERACTION: GET USER QUESTION AND HANDLE RESPONSE
+# =============================================================================
+
+# =============================================================================
+# FINAL RENDER: DISPLAY THE COMPLETE CHAT HISTORY WITH ARTIFACTS
+# =============================================================================
+
+# Render history FIRST so the user sees previous messages immediately.
+# New responses generated below will be appended and shown on the same rerun.
+display_chat_history()
 
 # =============================================================================
 # MAIN INTERACTION: GET USER QUESTION AND HANDLE RESPONSE
@@ -510,9 +549,5 @@ if st.session_state["DATA_RAW"] is not None:
                 msg_index = len(msgs.messages) - 1
                 st.session_state["chat_artifacts"][msg_index] = artifact_list
 
-
-# =============================================================================
-# FINAL RENDER: DISPLAY THE COMPLETE CHAT HISTORY WITH ARTIFACTS
-# =============================================================================
-
-display_chat_history()
+        # Rerun so the updated history (including new answer) renders via display_chat_history
+        st.rerun()

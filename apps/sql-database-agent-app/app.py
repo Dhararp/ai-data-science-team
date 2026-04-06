@@ -7,12 +7,9 @@
 # Imports
 # !pip install git+https://github.com/business-science/ai-data-science-team.git --upgrade
 
-from openai import OpenAI
-
 import streamlit as st
 import sqlalchemy as sql
 import pandas as pd
-import asyncio
 
 from langchain_community.chat_message_histories import StreamlitChatMessageHistory
 from langchain_openai import ChatOpenAI
@@ -60,47 +57,98 @@ db_option = st.sidebar.selectbox(
 
 st.session_state["PATH_DB"] = DB_OPTIONS.get(db_option)
 
-sql_engine = sql.create_engine(st.session_state["PATH_DB"])
 
-conn = sql_engine.connect()
+# Cache the DB engine so it's created once per session (prevents connection leaks)
+@st.cache_resource
+def get_db_connection(db_path: str):
+    """Create and cache a SQLAlchemy engine + connection for the session."""
+    engine = sql.create_engine(db_path)
+    return engine.connect()
 
-# * OpenAI API Key
 
-st.sidebar.header("Enter your OpenAI API Key")
-
-st.session_state["OPENAI_API_KEY"] = st.sidebar.text_input("API Key", type="password", help="Your OpenAI API key is required for the app to function.")
-
-# Test OpenAI API Key
-if st.session_state["OPENAI_API_KEY"]:
-    # Set the API key for OpenAI
-    client = OpenAI(api_key=st.session_state["OPENAI_API_KEY"])
-    
-    # Test the API key (optional)
-    try:
-        # Example: Fetch models to validate the key
-        models = client.models.list()
-        st.success("API Key is valid!")
-    except Exception as e:
-        st.error(f"Invalid API Key: {e}")
-else:
-    st.info("Please enter your OpenAI API Key to proceed.")
+try:
+    conn = get_db_connection(st.session_state["PATH_DB"])
+except Exception as db_err:
+    st.error(f"Could not connect to database: {db_err}")
     st.stop()
 
+# ---------------------------
+# LLM PROVIDER SELECTION (OpenAI / Groq / Ollama)
+# ---------------------------
 
-# * OpenAI Model Selection
+# Initialize session state defaults
+if "OPENAI_API_KEY" not in st.session_state:
+    st.session_state["OPENAI_API_KEY"] = ""
+if "API_KEY_VALID" not in st.session_state:
+    st.session_state["API_KEY_VALID"] = False
 
-model_option = st.sidebar.selectbox(
-    "Choose OpenAI model",
-    MODEL_LIST,
-    index=0
+# --- Provider selector ---
+st.sidebar.header("🧠 AI Model Provider", divider=True)
+provider = st.sidebar.selectbox(
+    "Choose AI Provider",
+    ["OpenAI (paid)", "Groq (free tier)", "Ollama (free, local)"],
+    index=0,
+    help="Select your AI provider. Groq and Ollama are free alternatives to OpenAI."
 )
 
-OPENAI_LLM = ChatOpenAI(
-    model = model_option,
-    api_key=st.session_state["OPENAI_API_KEY"]
-)
+if provider == "OpenAI (paid)":
+    OPENAI_MODELS = ["gpt-4o-mini", "gpt-4o"]
+    st.sidebar.header("OpenAI API Key")
+    _current_key = st.sidebar.text_input("API Key", type="password", help="Your OpenAI API key (starts with sk-...)")
+    if _current_key != st.session_state.get("OPENAI_API_KEY", ""):
+        st.session_state["OPENAI_API_KEY"] = _current_key
+        st.session_state["API_KEY_VALID"] = False
+    
+    if st.session_state["OPENAI_API_KEY"]:
+        if not st.session_state.get("API_KEY_VALID", False):
+            try:
+                from openai import OpenAI as _OAI
+                _OAI(api_key=st.session_state["OPENAI_API_KEY"]).models.list()
+                st.session_state["API_KEY_VALID"] = True
+                st.success("✅ OpenAI API Key is valid!")
+            except Exception as e:
+                st.session_state["API_KEY_VALID"] = False
+                st.error(f"Invalid API Key: {e}")
+        else:
+            st.success("✅ OpenAI API Key is valid!")
+    else:
+        st.info("🔑 Please enter your OpenAI API Key to proceed.")
+        st.stop()
+    model_option = st.sidebar.selectbox("Model", OPENAI_MODELS, index=0)
+    llm = ChatOpenAI(model=model_option, api_key=st.session_state["OPENAI_API_KEY"])
 
-llm = OPENAI_LLM
+elif provider == "Groq (free tier)":
+    GROQ_MODELS = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "mixtral-8x7b-32768", "gemma2-9b-it"]
+    st.sidebar.header("Groq API Key (Free)")
+    groq_key = st.sidebar.text_input("Groq API Key", type="password", help="Your free Groq API key (starts with gsk_...)")
+    if not groq_key:
+        st.info("🔑 Please enter your free Groq API Key to proceed.")
+        st.stop()
+    model_option = st.sidebar.selectbox("Model", GROQ_MODELS, index=0)
+    try:
+        from langchain_openai import ChatOpenAI
+        llm = ChatOpenAI(
+            model=model_option,
+            api_key=groq_key,
+            base_url="https://api.groq.com/openai/v1",
+        )
+        st.success("✅ Groq is ready!")
+    except Exception as e:
+        st.error(f"Could not connect to Groq: {e}")
+        st.stop()
+
+else:  # Ollama
+    OLLAMA_MODELS = ["llama3.2", "llama3.1", "mistral", "gemma2"]
+    st.sidebar.header("🦙 Ollama (Local)")
+    ollama_url = st.sidebar.text_input("Ollama URL", value="http://localhost:11434")
+    model_option = st.sidebar.selectbox("Model", OLLAMA_MODELS, index=0)
+    try:
+        from langchain_ollama import ChatOllama
+        llm = ChatOllama(model=model_option, base_url=ollama_url)
+        st.success(f"✅ Ollama ready! ({model_option})")
+    except Exception as e:
+        st.error(f"Could not connect to Ollama: {e}")
+        st.stop()
 
 # * STREAMLIT 
 
@@ -135,17 +183,10 @@ sql_db_agent = SQLDatabaseAgent(
     bypass_recommended_steps=True,
 )
 
-# Handle the question async
-async def handle_question(question):
-    await sql_db_agent.ainvoke_agent(
-        user_instructions=question,
-    )
-    return sql_db_agent
-
 
 if st.session_state["PATH_DB"] and (question := st.chat_input("Enter your question here:", key="query_input")):
     
-    if not st.session_state["OPENAI_API_KEY"]:
+    if provider == "OpenAI (paid)" and not st.session_state.get("OPENAI_API_KEY"):
         st.error("Please enter your OpenAI API Key to proceed.")
         st.stop()
     
@@ -154,23 +195,23 @@ if st.session_state["PATH_DB"] and (question := st.chat_input("Enter your questi
         st.chat_message("human").write(question)
         msgs.add_user_message(question)
         
-        # Run the app       
+        # Run the agent synchronously to avoid asyncio/Tornado event loop conflicts
         error_occured = False
         try: 
             print(st.session_state["PATH_DB"])
-            result = asyncio.run(handle_question(question))
+            sql_db_agent.invoke_agent(user_instructions=question)
+            result = sql_db_agent
         except Exception as e:
             error_occured = True
-            print(e)
-            
-            response_text = f"""
-            I'm sorry. I am having difficulty answering that question. You can try providing more details and I'll do my best to provide an answer.
-            
-            Error: {e}
-            """
+            print(f"SQL Agent error: {e}")
+            # Show a safe generic message to the user (do not expose internal errors)
+            response_text = (
+                "I'm sorry. I am having difficulty answering that question. "
+                "You can try providing more details and I'll do my best to provide an answer."
+            )
             msgs.add_ai_message(response_text)
             st.chat_message("ai").write(response_text)
-            st.error(f"Error: {e}")
+            st.error("An error occurred while processing your request. Check server logs for details.")
         
         # Generate the Results
         if not error_occured:
