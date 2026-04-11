@@ -21,7 +21,7 @@ AI Data Science Team is a Python library of specialized agents for common data s
 
 **Status:** Beta. Breaking changes may occur until 0.1.0.
 
-[**Please ⭐ us on GitHub (it takes 2 seconds and means a lot).**](https://github.com/business-science/ai-data-science-team)
+[**Please ⭐ us on GitHub (it takes 2 seconds and means a lot).**](https://github.com/Dhararp/ai-data-science-team)
 
 ## AI Pipeline Studio (Flagship App)
 
